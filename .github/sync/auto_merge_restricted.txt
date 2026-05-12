@@ -5,6 +5,7 @@ src/main/java/org/apache/druid/msq/exec/AbstractController.java
 src/main/java/org/apache/druid/msq/exec/ControllerImpl.java
 src/main/java/org/apache/druid/msq/exec/Controller.java
 src/main/java/org/apache/druid/msq/exec/NativeControllerImpl.java
+src/main/java/org/apache/druid/msq/exec/NativeScanQueryNormalizer.java
 src/main/java/org/apache/druid/msq/guice/MSQIndexingModule.java
 src/main/java/org/apache/druid/msq/guice/SqlTaskModule.java
 src/main/java/org/apache/druid/msq/indexing/client/ControllerChatHandler.java
@@ -38,6 +39,7 @@ src/test/java/org/apache/druid/msq/sql/resources/SqlMSQStatementResourcePostTest
 src/test/java/org/apache/druid/msq/sql/resources/SqlStatementResourceTest.java
 src/test/java/org/apache/druid/msq/exec/ControllerImplTest.java
 src/test/java/org/apache/druid/msq/exec/MSQDrillWindowQueryTest.java
+src/test/java/org/apache/druid/msq/exec/NativeScanQueryNormalizerTest.java
 src/test/java/org/apache/druid/msq/exec/TestMSQSqlModule.java
 src/main/java/org/apache/druid/msq/sql/MSQTaskQueryMaker.java
 src/test/java/org/apache/druid/msq/indexing/TaskReportQueryListenerTest.java
