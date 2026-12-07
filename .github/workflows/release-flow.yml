@@ -16,12 +16,12 @@ jobs:
           exit 1
           fi
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 11
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
-          distribution: 'adopt'
+          distribution: 'temurin'
           java-version: 11
 
       - name: Build and test
@@ -29,7 +29,8 @@ jobs:
           mvn clean test -B
 
   release:
-    permissions: write-all
+    permissions:
+      contents: write
     needs:
       - build-and-test
     runs-on: ubuntu-latest
@@ -38,30 +39,32 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Get Version from Parent's Pom
-        id: get-version
-        run: |
-          echo "Retrieving version from parent pom"
-          version=$(grep -A 3 '<parent>' pom.xml | grep '<version>' | sed -n 's/.*<version>\(.*\)<\/version>.*/\1/p')
-          echo "Version: $version"
-          echo "content=$version" >> $GITHUB_OUTPUT
-
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up JDK 11
+        uses: actions/setup-java@v6
         with:
-          tag_name: ${{ steps.get-version.outputs.content }}
-          release_name: Release ${{ steps.get-version.outputs.content }}
-          draft: false
-          prerelease: false
+          distribution: 'temurin'
+          java-version: 11
+
+      - name: Read versions from the Maven POM
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          from xml.etree import ElementTree
+
+          pom = ElementTree.parse("pom.xml")
+          namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+          for variable, path in (
+              ("EXTENSION_VERSION", "m:version"),
+              ("DRUID_VERSION", "m:parent/m:version"),
+          ):
+              version = pom.findtext(path, namespaces=namespace)
+              if not version:
+                  raise SystemExit(f"Missing Maven version at {path}")
+              print(f"{variable}={version}")
+          PY
 
       - name: Initialize sparse checkout for external repository
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init external-druid
           cd external-druid
@@ -71,8 +74,8 @@ jobs:
           echo "licenses/" >> .git/info/sparse-checkout
           echo "codestyle/" >> .git/info/sparse-checkout
           echo "docs/" >> .git/info/sparse-checkout
-          git fetch --tags origin 
-          git checkout druid-${{ steps.get-version.outputs.content }}
+          git fetch --depth 1 origin "refs/tags/druid-${DRUID_VERSION}"
+          git checkout --detach FETCH_HEAD
           mv codestyle web-console/
           mv licenses web-console/
 
@@ -81,35 +84,21 @@ jobs:
           git -C external-druid apply --ignore-space-change --ignore-whitespace ../patches/web-console.patch
 
       - name: Build patched web-console module
+        working-directory: external-druid/web-console
         run: |
-          cd external-druid/web-console
           mvn clean package -Dpmd.skip=true -DskipTests
-          mv target/*.jar ../../web-console-${{ steps.get-version.outputs.content }}.jar
 
-      - name: Upload patched web-console binary
-        id: upload-patched-web-console-binary
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./web-console-${{ steps.get-version.outputs.content }}.jar
-          asset_name: web-console-${{ steps.get-version.outputs.content }}.jar
-          asset_content_type: application/java-archive
-
-      - name: Create native MSQ artifact
-        id: create-native-msq-artifact
+      - name: Build native MSQ artifact
         run: |
           mvn clean package -DskipTests
-          mv target/druid-multi-stage-query-${{ steps.get-version.outputs.content }}.jar ./
 
-      - name: Upload native MSQ release asset
-        id: upload-native-msq-release-asset
-        uses: actions/upload-release-asset@v1
+      - name: Publish release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./druid-multi-stage-query-${{ steps.get-version.outputs.content }}.jar
-          asset_name: druid-multi-stage-query-${{ steps.get-version.outputs.content }}.jar
-          asset_content_type: application/java-archive
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$EXTENSION_VERSION" \
+            "target/druid-multi-stage-query-${EXTENSION_VERSION}.jar" \
+            "external-druid/web-console/target/web-console-${DRUID_VERSION}.jar" \
+            --target "$GITHUB_SHA" \
+            --title "Release $EXTENSION_VERSION" \
+            --notes ""
