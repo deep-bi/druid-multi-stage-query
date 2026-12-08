@@ -3,6 +3,7 @@ set -euo pipefail
 
 VER="${1:?druid_version required}"
 JARS_ROOT="${2:?jars_root required}"
+MSQ_VERSION="${3:-$VER}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DRUID_URL="http://localhost:8888"
@@ -91,11 +92,12 @@ download_tar() {
 
 
 overlay_jars() {
+  local msq_jar="$HOME/extensions/druid-multi-stage-query/druid-multi-stage-query-$VER.jar"
   echo "overlaying jars..."
   rm -f "$HOME/lib/web-console-$VER.jar" || true
   cp -v "$JARS_ROOT/web-console-$VER.jar" "$HOME/lib/"
-  rm -f "$HOME/extensions/druid-multi-stage-query/druid-multi-stage-query-$VER.jar" || true
-  cp -v "$JARS_ROOT/druid-multi-stage-query-$VER.jar" "$HOME/extensions/druid-multi-stage-query"
+  rm -f "$msq_jar" || true
+  cp -v "$JARS_ROOT/druid-multi-stage-query-$MSQ_VERSION.jar" "$msq_jar"
 }
 
 start_micro() {

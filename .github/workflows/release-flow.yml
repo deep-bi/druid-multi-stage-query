@@ -5,6 +5,7 @@ on:
       upstream_ref:
         description: "Druid ref (e.g. 33.0.0 or druid-33.0.0)"
         required: true
+        default: "33.0.0"
 
 permissions:
   contents: write
@@ -15,44 +16,46 @@ env:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    outputs:
-      druid_version: ${{ steps.norm.outputs.druid_version }}
-      druid_tag:     ${{ steps.norm.outputs.druid_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
           cache: maven
 
-      - name: Normalize upstream ref
-        id: norm
-        shell: bash
+      - name: Read and validate versions from the Maven POM
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: |
-          set -euo pipefail
-          REF="${{ inputs.upstream_ref }}"
-          if [[ "$REF" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER="$REF"; TAG="druid-$REF"
-          else
-            VER="${REF#druid-}"; TAG="$REF"
-          fi
-          echo "druid_version=$VER" >> "$GITHUB_OUTPUT"
-          echo "druid_tag=$TAG"     >> "$GITHUB_OUTPUT"
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import os
+          from xml.etree import ElementTree
+
+          pom = ElementTree.parse("pom.xml")
+          namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+          extension_version = pom.findtext("m:version", namespaces=namespace)
+          druid_version = pom.findtext("m:parent/m:version", namespaces=namespace)
+          if not extension_version or not druid_version:
+              raise SystemExit("The POM must define both the extension and Druid parent versions.")
+          upstream_ref = os.environ["UPSTREAM_REF"]
+          if upstream_ref not in (druid_version, f"druid-{druid_version}"):
+              raise SystemExit(f"upstream_ref must match the Druid parent version ({druid_version}): {upstream_ref}")
+          print(f"EXTENSION_VERSION={extension_version}")
+          print(f"DRUID_VERSION={druid_version}")
+          PY
 
       - name: Run MSQ unit tests
         run: mvn -B -ntp clean test
 
-      - name: Package MSQ jars
+      - name: Package MSQ JAR
         run: |
           set -euo pipefail
-          VER="${{ steps.norm.outputs.druid_version }}"
           mkdir -p dist
           mvn -q -DskipTests package
-          find . -type f -path "*/target/druid-multi-stage-query-${VER}.jar" -not -path "./external-druid/*" -exec cp -n {} dist \; || true
-          ls -l dist || true
+          cp "target/druid-multi-stage-query-${EXTENSION_VERSION}.jar" dist/
 
       - name: Sparse checkout apache/druid@ref
         run: |
@@ -67,7 +70,7 @@ jobs:
             echo "codestyle/"
             echo "docs/"
           } > external-druid/.git/info/sparse-checkout
-          git -C external-druid fetch --depth 1 origin "${{ steps.norm.outputs.druid_tag }}" || git -C external-druid fetch --depth 1 origin "refs/tags/${{ steps.norm.outputs.druid_tag }}"
+          git -C external-druid fetch --depth 1 origin "refs/tags/druid-${DRUID_VERSION}"
           git -C external-druid checkout --detach FETCH_HEAD
           [ -d external-druid/codestyle ] && mv external-druid/codestyle external-druid/web-console/
           [ -d external-druid/licenses ] && mv external-druid/licenses external-druid/web-console/
@@ -91,7 +94,7 @@ jobs:
           echo "Patch applied cleanly."
 
       - name: Setup Node 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
 
@@ -103,56 +106,40 @@ jobs:
           script/create-sql-docs.mjs
           npx jest --ci
 
-      - name: Package Web-Console jars
+      - name: Package web-console JAR
         working-directory: external-druid/web-console
         run: |
-          VER="${{ steps.norm.outputs.druid_version }}"
           mvn -q -DskipTests -Dpmd.skip=true clean package
-          cp target/web-console-${VER}.jar "$GITHUB_WORKSPACE/dist/"
-          ls -l "$GITHUB_WORKSPACE/dist/"
-
-      - name: Create RC draft release (unique tag per run) and upload jars
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          VER="${{ steps.norm.outputs.druid_version }}"
-          TMP_TAG="staging-${VER}-${{ github.run_id }}"
-          TITLE="RC ${VER} (run ${{ github.run_number }})"
-          gh release create "$TMP_TAG" --draft --title "$TITLE" --target "${GITHUB_SHA}" --notes "Automated RC draft"
-          gh release upload "$TMP_TAG" dist/web-console-${VER}.jar dist/druid-multi-stage-query-${VER}.jar --clobber  
+          cp "target/web-console-${DRUID_VERSION}.jar" "$GITHUB_WORKSPACE/dist/"
 
       - name: Install Chrome for IT
         id: chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
+          install-chromedriver: true
 
       - name: Provision Druid, run integration tests
         id: it
         shell: bash
+        env:
+          SE_BROWSER_PATH: ${{ steps.chrome.outputs.chrome-path }}
         run: |
           set -euo pipefail
           chmod +x .github/tools/provision-run-it.sh
           .github/tools/provision-run-it.sh \
-            "${{ steps.norm.outputs.druid_version }}" \
-            "$PWD/dist"
+            "$DRUID_VERSION" \
+            "$PWD/dist" \
+            "$EXTENSION_VERSION"
 
-      - name: Create release branch, undraft, retag, clean tmp tag
-        if: success()
+      - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          VER="${{ steps.norm.outputs.druid_version }}"
-          TMP_TAG="staging-${VER}-${{ github.run_id }}"
-          FINAL_TAG="release-${VER}"
-          
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git fetch origin
-          git push origin "HEAD:refs/heads/release/${VER}"
-          
-          gh release edit "$TMP_TAG" --tag "$FINAL_TAG" --draft=false --title "Release ${VER}"
-          
-          git push origin ":refs/tags/${TMP_TAG}" || true
+          gh release create "$EXTENSION_VERSION" \
+            "dist/druid-multi-stage-query-${EXTENSION_VERSION}.jar" \
+            "dist/web-console-${DRUID_VERSION}.jar" \
+            --target "$GITHUB_SHA" \
+            --title "Release $EXTENSION_VERSION" \
+            --notes ""
